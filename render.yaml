@@ -212,3 +212,5 @@ services:
           type: web
           name: eureka
           property: hostport
+      - key: MEDCORE_API_KEY
+        generateValue: true

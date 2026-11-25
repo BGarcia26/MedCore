@@ -1,241 +1,151 @@
-version: '3.8'
+# =====================================================================
+#  MedCore - Entorno LOCAL de desarrollo (docker compose)
+#
+#  1) cp .env.example .env    (y define tus claves)
+#  2) docker compose up -d --build
+#
+#  Cada microservicio expone su puerto (8081-8089) para probarlo directo
+#  en Postman/Swagger. En Swarm (docker-stack.yml) solo se expone el gateway.
+#  Las imágenes quedan etiquetadas como medcore/<servicio>:latest y son
+#  las mismas que usa docker-stack.yml.
+# =====================================================================
+
+x-ms-env: &ms-env
+  EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+  SPRING_DATASOURCE_URL: jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
+  SPRING_DATASOURCE_USERNAME: root
+  SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en el archivo .env}
+
+x-ms-depends: &ms-depends
+  db-mysql:
+    condition: service_healthy
+  eureka-server:
+    condition: service_healthy
 
 networks:
   medcore-network:
     driver: bridge
 
+volumes:
+  db-data:
+
 services:
-  # 1. La Base de Datos
   db-mysql:
     image: mysql:8.0
     container_name: db-mysql
     ports:
       - "3306:3306"
     environment:
-      MYSQL_ROOT_PASSWORD: "1234"
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en el archivo .env}
       MYSQL_DATABASE: db_medcore
-    networks:
-      - medcore-network
+    volumes:
+      - db-data:/var/lib/mysql
+    networks: [medcore-network]
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p1234"]
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
-  # 2. Servidor de Descubrimiento (Eureka) - CORREGIDO RUTA ./eureka
   eureka-server:
     build: ./eureka
+    image: medcore/eureka:latest
     container_name: eureka-server
     ports:
       - "8761:8761"
-    environment:
-      - SPRING_APPLICATION_NAME=mseureka
-      - EUREKA_CLIENT_REGISTER_WITH_EUREKA=false
-      - EUREKA_CLIENT_FETCH_REGISTRY=false
-    networks:
-      - medcore-network
+    networks: [medcore-network]
 
-  # 3. API Gateway
   ms-gateway:
     build: ./ms-gateway
+    image: medcore/ms-gateway:latest
     container_name: ms-gateway
     ports:
       - "8080:8080"
     environment:
-      - SPRING_APPLICATION_NAME=msgateway
-      - SERVER_PORT=8080
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-      - EUREKA_CLIENT_HTTP_CLIENT_TYPE=restclient
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      MEDCORE_API_KEY: ${MEDCORE_API_KEY:?Define MEDCORE_API_KEY en el archivo .env}
     depends_on:
-      - eureka-server
-    networks:
-      - medcore-network
+      eureka-server:
+        condition: service_healthy
+    networks: [medcore-network]
 
-  # 4. Microservicio Insumos
   ms-insumos:
     build: ./ms-insumos
+    image: medcore/ms-insumos:latest
     container_name: ms-insumos
-    ports:
-      - "8081:8081"
-    environment:
-      - SPRING_APPLICATION_NAME=msinsumos
-      - SERVER_PORT=8081
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8081:8081"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 5. Microservicio Usuarios
   ms-usuarios:
     build: ./ms-usuarios
+    image: medcore/ms-usuarios:latest
     container_name: ms-usuarios
-    ports:
-      - "8082:8082"
-    environment:
-      - SPRING_APPLICATION_NAME=msusuarios
-      - SERVER_PORT=8082
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8082:8082"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 6. Microservicio Categorías
   ms-categorias:
     build: ./ms-categorias
+    image: medcore/ms-categorias:latest
     container_name: ms-categorias
-    ports:
-      - "8083:8083"
-    environment:
-      - SPRING_APPLICATION_NAME=mscategorias
-      - SERVER_PORT=8083
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8083:8083"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 7. Microservicio Lotes
   ms-lotes:
     build: ./ms-lotes
+    image: medcore/ms-lotes:latest
     container_name: ms-lotes
-    ports:
-      - "8084:8084"
-    environment:
-      - SPRING_APPLICATION_NAME=mslotes
-      - SERVER_PORT=8084
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8084:8084"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 8. Microservicio Movimientos
   ms-movimientos:
     build: ./ms-movimientos
+    image: medcore/ms-movimientos:latest
     container_name: ms-movimientos
-    ports:
-      - "8085:8085"
-    environment:
-      - SPRING_APPLICATION_NAME=msmovimientos
-      - SERVER_PORT=8085
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8085:8085"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 9. Microservicio Mermas
   ms-mermas:
     build: ./ms-mermas
+    image: medcore/ms-mermas:latest
     container_name: ms-mermas
-    ports:
-      - "8086:8086"
-    environment:
-      - SPRING_APPLICATION_NAME=msmermas
-      - SERVER_PORT=8086
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8086:8086"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 10. Microservicio Episodios
   ms-episodios:
     build: ./ms-episodios
+    image: medcore/ms-episodios:latest
     container_name: ms-episodios
-    ports:
-      - "8087:8087"
-    environment:
-      - SPRING_APPLICATION_NAME=msepisodios
-      - SERVER_PORT=8087
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8087:8087"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 11. Microservicio Alertas
   ms-alertas:
     build: ./ms-alertas
+    image: medcore/ms-alertas:latest
     container_name: ms-alertas
-    ports:
-      - "8088:8088"
-    environment:
-      - SPRING_APPLICATION_NAME=msalertas
-      - SERVER_PORT=8088
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8088:8088"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]
 
-  # 12. Microservicio Reportes
   ms-reportes:
     build: ./ms-reportes
+    image: medcore/ms-reportes:latest
     container_name: ms-reportes
-    ports:
-      - "8089:8089"
-    environment:
-      - SPRING_APPLICATION_NAME=msreportes
-      - SERVER_PORT=8089
-      - SPRING_DATASOURCE_URL=jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
-      - SPRING_DATASOURCE_USERNAME=root
-      - SPRING_DATASOURCE_PASSWORD=1234
-      - EUREKA_CLIENT_SERVICE_URL_DEFAULTZONE=http://eureka-server:8761/eureka/
-    depends_on:
-      db-mysql:
-        condition: service_healthy
-      eureka-server:
-        condition: service_started
-    networks:
-      - medcore-network
+    ports: ["8089:8089"]
+    environment: *ms-env
+    depends_on: *ms-depends
+    networks: [medcore-network]

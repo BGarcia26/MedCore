@@ -1,0 +1,255 @@
+# =====================================================================
+#  MedCore - Stack para Docker Swarm
+#
+#  Despliegue:   ./scripts/swarm/03-deploy-stack.sh
+#  (equivale a:  docker stack deploy -c docker-stack.yml medcore)
+#
+#  Diferencias con docker-compose.yml (entorno local):
+#   - Usa imágenes ya construidas (Swarm no ejecuta "build:").
+#   - Red "overlay": conecta contenedores que corren en distintos nodos.
+#   - Bloque "deploy": réplicas, actualizaciones sin caída, límites y reinicio.
+#   - Contraseñas como Docker secrets (cifradas en el clúster, nunca en el repo).
+#   - Solo el API Gateway expone un puerto de negocio: los microservicios
+#     quedan aislados en la red interna y solo se alcanzan a través de él.
+# =====================================================================
+version: "3.8"
+
+# ---------- Bloques reutilizables (anclas YAML) ----------
+
+# Variables comunes a todos los microservicios de negocio.
+x-ms-env: &ms-env
+  EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+  # Cada réplica se registra en Eureka con el NOMBRE DEL SERVICIO Swarm (no con su IP).
+  # (EUREKA_INSTANCE_HOSTNAME se define en cada servicio con su alias DNS, ej. ms-insumos;
+  #  el nombre completo "medcore_ms-insumos" no sirve en URLs por el guion bajo).
+  # El gateway llama a ese nombre y la VIP de Swarm reparte la carga solo entre réplicas
+  # sanas; al escalar hacia abajo, una réplica que se apaga sale del balanceo al instante
+  # (sin esperar a que expire su registro en Eureka).
+  EUREKA_INSTANCE_PREFER_IP_ADDRESS: "false"
+  # ID único por réplica (plantillas de Swarm) para que Eureka las liste por separado.
+  EUREKA_INSTANCE_INSTANCE_ID: "{{.Service.Name}}:{{.Task.Slot}}:{{.Task.ID}}"
+  SPRING_DATASOURCE_URL: jdbc:mysql://db-mysql:3306/db_medcore?createDatabaseIfNotExist=true
+  SPRING_DATASOURCE_USERNAME: medcore
+  # Spring lee cada archivo de /run/secrets/ como una propiedad (el nombre del archivo es la clave).
+  SPRING_CONFIG_IMPORT: optional:configtree:/run/secrets/
+  SPRING_JPA_SHOW_SQL: "false"
+  # Pool de conexiones acotado por réplica: con 9 servicios escalables (y réplicas extra
+  # durante las actualizaciones start-first) el total debe caber en max_connections de MySQL.
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+
+# El secret db_password se monta con el nombre de la propiedad de Spring que reemplaza.
+x-db-secret: &db-secret
+  - source: db_password
+    target: spring.datasource.password
+
+# Healthcheck común: al arrancar todo el clúster a la vez las JVM compiten por CPU,
+# por eso se da un margen de arranque amplio antes de marcar "unhealthy".
+x-healthcheck: &healthcheck
+  test: ["CMD-SHELL", "wget -qO- http://localhost:$${PORT}/actuator/health | grep -q UP || exit 1"]
+  interval: 15s
+  timeout: 5s
+  start_period: 240s
+  retries: 5
+
+# Política de despliegue común.
+x-deploy: &deploy
+  replicas: 1
+  update_config:
+    parallelism: 1          # actualiza de a una réplica
+    delay: 10s
+    order: start-first      # levanta la nueva antes de bajar la antigua -> sin caída
+    failure_action: rollback
+  rollback_config:
+    parallelism: 1
+  restart_policy:
+    condition: on-failure   # Swarm recrea el contenedor si se cae o queda "unhealthy"
+    delay: 10s
+  resources:
+    limits:
+      cpus: "1.0"
+      memory: 512M
+    reservations:
+      memory: 256M
+
+networks:
+  medcore-net:
+    driver: overlay
+    attachable: true
+
+volumes:
+  db-data:
+
+secrets:
+  db_password:
+    external: true          # creado por scripts/swarm/01-init-swarm.sh
+  api_key:
+    external: true
+
+services:
+
+  # ---------------- Infraestructura ----------------
+
+  db-mysql:
+    image: mysql:8.0
+    command: ["--max-connections=300"]
+    environment:
+      # La app usa un usuario propio con permisos solo sobre db_medcore (no root).
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: db_medcore
+      MYSQL_USER: medcore
+      MYSQL_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - db-data:/var/lib/mysql
+    networks:
+      - medcore-net
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -umedcore -p\"$$(cat /run/secrets/db_password)\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      replicas: 1
+      placement:
+        # El volumen de datos vive en un nodo: fijamos la BD al manager para no perder datos.
+        constraints: [node.role == manager]
+      restart_policy:
+        condition: on-failure
+
+  eureka-server:
+    image: ${REGISTRY:-medcore}/eureka:${TAG:-latest}
+    healthcheck: *healthcheck
+    ports:
+      - "8761:8761"         # solo el panel de Eureka, para monitorear los registros
+    networks:
+      - medcore-net
+    deploy:
+      <<: *deploy
+      placement:
+        constraints: [node.role == manager]
+
+  ms-gateway:
+    image: ${REGISTRY:-medcore}/ms-gateway:${TAG:-latest}
+    healthcheck: *healthcheck
+    ports:
+      - "8080:8080"         # ÚNICO punto de entrada a la API (routing mesh de Swarm)
+    environment:
+      EUREKA_DEFAULT_ZONE: http://eureka-server:8761/eureka/
+      SPRING_CONFIG_IMPORT: optional:configtree:/run/secrets/
+    secrets:
+      - source: api_key
+        target: medcore.security.api-key
+    networks:
+      - medcore-net
+    deploy:
+      <<: *deploy
+      replicas: 2           # alta disponibilidad del punto de entrada
+
+  # ---------------- Microservicios de negocio ----------------
+  # Sin "ports": no son accesibles desde fuera del clúster, solo vía gateway.
+
+  ms-insumos:
+    image: ${REGISTRY:-medcore}/ms-insumos:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-insumos
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy:
+      <<: *deploy
+      replicas: 2           # servicio más consultado (lo usan lotes, mermas, movimientos, etc.)
+
+  ms-usuarios:
+    image: ${REGISTRY:-medcore}/ms-usuarios:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-usuarios
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-categorias:
+    image: ${REGISTRY:-medcore}/ms-categorias:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-categorias
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-lotes:
+    image: ${REGISTRY:-medcore}/ms-lotes:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-lotes
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-movimientos:
+    image: ${REGISTRY:-medcore}/ms-movimientos:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-movimientos
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-mermas:
+    image: ${REGISTRY:-medcore}/ms-mermas:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-mermas
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-episodios:
+    image: ${REGISTRY:-medcore}/ms-episodios:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-episodios
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-alertas:
+    image: ${REGISTRY:-medcore}/ms-alertas:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-alertas
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  ms-reportes:
+    image: ${REGISTRY:-medcore}/ms-reportes:${TAG:-latest}
+    healthcheck: *healthcheck
+    environment:
+      <<: *ms-env
+      EUREKA_INSTANCE_HOSTNAME: ms-reportes
+    secrets: *db-secret
+    networks: [medcore-net]
+    deploy: *deploy
+
+  # ---------------- Monitoreo visual del clúster ----------------
+  # Muestra en http://localhost:8090 qué contenedor corre en qué nodo (útil para la demo).
+  visualizer:
+    image: dockersamples/visualizer:latest
+    ports:
+      - "8090:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      placement:
+        constraints: [node.role == manager]

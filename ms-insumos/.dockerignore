@@ -1,0 +1,21 @@
+# Solo pom.xml y src/ son necesarios para construir la imagen
+target/
+build/
+.gradle/
+gradle/
+gradlew
+gradlew.bat
+build.gradle
+settings.gradle
+.mvn/
+mvnw
+mvnw.cmd
+.git/
+.github/
+.idea/
+.vscode/
+*.iml
+*.md
+*.zip
+Dockerfile
+.dockerignore
