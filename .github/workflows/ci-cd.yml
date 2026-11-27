@@ -1,0 +1,269 @@
+# =====================================================================
+#  MedCore - Pipeline CI/CD
+#
+#  Etapas:
+#   1. changes        Detecta qué microservicios cambiaron en el commit.
+#   2. build-test     Compila y ejecuta los tests JUnit de cada servicio (matriz).
+#   3. docker         Construye la imagen, la escanea (Trivy) y la publica en GHCR.
+#   4. provision-aws  Provisiona servicios cloud en AWS (cola SQS + DLQ) con AWS CLI.
+#   5. deploy-render  Despliega en Render el commit exacto y verifica /actuator/health.
+#
+#  CI (etapas 1-2) corre en todo push y pull request.
+#  CD (etapas 3-5) corre solo en la rama main o al lanzarlo a mano.
+#
+#  Secrets del repositorio (Settings > Secrets and variables > Actions):
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN  (AWS Academy, duran ~4 h)
+#   RENDER_API_KEY                                                (Render > Account > API Keys)
+# =====================================================================
+name: CI-CD MedCore
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "Puertos.txt"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      servicios:
+        description: "Servicios a procesar (separados por coma) o 'todos'"
+        default: "todos"
+        required: true
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TODOS: "eureka,ms-gateway,ms-insumos,ms-usuarios,ms-categorias,ms-lotes,ms-movimientos,ms-mermas,ms-episodios,ms-alertas,ms-reportes"
+
+jobs:
+  # ------------------------------------------------------------------
+  changes:
+    name: Detectar cambios
+    runs-on: ubuntu-latest
+    outputs:
+      servicios: ${{ steps.detectar.outputs.servicios }}
+      infra: ${{ steps.detectar.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: detectar
+        name: Calcular servicios afectados
+        env:
+          INPUT: ${{ github.event.inputs.servicios }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            [ "$INPUT" = "todos" ] && lista="$TODOS" || lista="$INPUT"
+            infra=true
+          else
+            desde="${BASE:-$BEFORE}"
+            if [ -z "$desde" ] || ! git cat-file -e "$desde" 2>/dev/null; then
+              # Primer push de la rama: compara con main
+              desde=$(git merge-base origin/main HEAD 2>/dev/null || git rev-list --max-parents=0 HEAD)
+            fi
+            cambios=$(git diff --name-only "$desde" HEAD)
+            echo "Archivos modificados:"; echo "$cambios"
+            lista=""
+            for s in ${TODOS//,/ }; do
+              echo "$cambios" | grep -q "^$s/" && lista="$lista,$s"
+            done
+            # Si cambia el pipeline se valida todo
+            echo "$cambios" | grep -q '^.github/workflows/' && lista="$TODOS"
+            lista="${lista#,}"
+            echo "$cambios" | grep -qE '^(infra/|serverless/)' && infra=true || infra=false
+          fi
+          json=$(echo "$lista" | jq -R -c 'split(",") | map(select(length>0))')
+          echo "servicios=$json" >> "$GITHUB_OUTPUT"
+          echo "infra=$infra" >> "$GITHUB_OUTPUT"
+          echo "### Servicios a procesar: \`$json\` — infraestructura: $infra" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------
+  build-test:
+    name: Build y test (${{ matrix.servicio }})
+    needs: changes
+    if: needs.changes.outputs.servicios != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: ${{ fromJson(needs.changes.outputs.servicios) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.servicio }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: ${{ matrix.servicio }}/pom.xml
+
+      - name: Compilar y ejecutar tests
+        run: mvn -B -ntp verify
+
+      - name: Publicar reportes de tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ matrix.servicio }}
+          path: ${{ matrix.servicio }}/target/surefire-reports/
+          if-no-files-found: ignore
+
+  # ------------------------------------------------------------------
+  docker:
+    name: Imagen Docker (${{ matrix.servicio }})
+    needs: [changes, build-test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: ${{ fromJson(needs.changes.outputs.servicios) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nombre de la imagen
+        id: img
+        run: echo "nombre=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/medcore/${{ matrix.servicio }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construir y publicar
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.servicio }}
+          push: true
+          # Trazabilidad: cada imagen queda etiquetada con el SHA del commit.
+          tags: |
+            ${{ steps.img.outputs.nombre }}:${{ github.sha }}
+            ${{ steps.img.outputs.nombre }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.servicio }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.servicio }}
+
+      - name: Escaneo de vulnerabilidades (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.img.outputs.nombre }}:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+          exit-code: "0"   # informa sin bloquear el despliegue
+
+  # ------------------------------------------------------------------
+  provision-aws:
+    name: Provisionar servicios AWS
+    needs: changes
+    if: >-
+      needs.changes.outputs.infra == 'true' &&
+      github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      HAS_AWS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+    outputs:
+      queue_url: ${{ steps.provision.outputs.queue_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar credenciales
+        if: env.HAS_AWS != 'true'
+        run: |
+          echo "::error::Faltan los secrets AWS_* (copiarlos desde AWS Academy > AWS Details)."
+          exit 1
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Crear/actualizar recursos
+        id: provision
+        run: bash infra/aws/provision.sh
+
+  # ------------------------------------------------------------------
+  deploy-render:
+    name: Deploy Render (${{ matrix.servicio }})
+    needs: [changes, docker, provision-aws]
+    if: >-
+      always() &&
+      needs.docker.result == 'success' &&
+      (needs.provision-aws.result == 'success' || needs.provision-aws.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: produccion
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: ${{ fromJson(needs.changes.outputs.servicios) }}
+    env:
+      RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+    steps:
+      - name: Verificar credenciales
+        if: env.RENDER_API_KEY == ''
+        run: |
+          echo "::error::Falta el secret RENDER_API_KEY."
+          exit 1
+
+      - name: Desplegar commit ${{ github.sha }}
+        id: deploy
+        run: |
+          api="https://api.render.com/v1"
+          auth="Authorization: Bearer $RENDER_API_KEY"
+
+          servicio=$(curl -sf -H "$auth" "$api/services?name=${{ matrix.servicio }}&limit=1")
+          id=$(echo "$servicio" | jq -r '.[0].service.id')
+          url=$(echo "$servicio" | jq -r '.[0].service.serviceDetails.url')
+          [ "$id" = "null" ] && { echo "::error::Servicio ${{ matrix.servicio }} no existe en Render"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+          deploy=$(curl -sf -X POST -H "$auth" -H 'Content-Type: application/json' \
+            -d "{\"commitId\":\"$GITHUB_SHA\",\"clearCache\":\"do_not_clear\"}" \
+            "$api/services/$id/deploys")
+          deploy_id=$(echo "$deploy" | jq -r '.id')
+          echo "Deploy $deploy_id iniciado para $url"
+
+          # Espera hasta 25 min (el plan gratuito de Render compila lento)
+          for i in $(seq 1 100); do
+            estado=$(curl -sf -H "$auth" "$api/services/$id/deploys/$deploy_id" | jq -r '.status')
+            echo "[$i] estado: $estado"
+            case "$estado" in
+              live) exit 0 ;;
+              build_failed|update_failed|canceled|deactivated|pre_deploy_failed)
+                echo "::error::Deploy terminó en estado $estado"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::Tiempo de espera agotado"; exit 1
+
+      - name: Verificar salud del servicio
+        run: |
+          url="${{ steps.deploy.outputs.url }}/actuator/health"
+          # Render (plan free) puede tardar en "despertar": reintenta hasta 3 min
+          curl -sf --retry 12 --retry-delay 15 --retry-all-errors "$url" | tee /dev/stderr | grep -q '"UP"'
+          echo "✅ ${{ matrix.servicio }} desplegado y saludable: ${{ steps.deploy.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verificar que el gateway exige API key
+        if: matrix.servicio == 'ms-gateway'
+        run: |
+          gw="${{ steps.deploy.outputs.url }}"
+          sin=$(curl -s -o /dev/null -w '%{http_code}' "$gw/api/v1/insumos")
+          echo "Sin API key -> $sin"; [ "$sin" = "401" ]

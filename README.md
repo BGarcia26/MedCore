@@ -212,3 +212,38 @@ MEDCORE_API_KEY=<clave> ./scripts/swarm/load-test.sh 200 /api/v1/insumos
 | **Datos** | MySQL queda fijo en el nodo manager (`placement`) porque su volumen es local a ese nodo. En producción se usaría una BD administrada (Aiven o RDS). |
 | **Conexiones a BD** | Pool Hikari de 5 conexiones por réplica y `max_connections=300` en MySQL. Durante una actualización `start-first` conviven réplicas viejas y nuevas, y sin este ajuste MySQL rechaza conexiones (*Too many connections*). La app usa el usuario `medcore`, con permisos solo sobre `db_medcore`, nunca `root`. |
 | **Arranque** | Swarm no respeta `depends_on`. Si un servicio arranca antes que MySQL o Eureka, falla, y `restart_policy` lo reintenta hasta que la dependencia está lista. El healthcheck tiene `start_period: 240s` porque al iniciar el clúster completo todas las JVM compiten por CPU. |
+
+---
+
+## Pipeline CI/CD (GitHub Actions)
+
+Archivo: [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)
+
+```
+push / PR ─► changes ─► build-test (matriz) ─► docker (GHCR + Trivy) ─┐
+                    └─► provision-aws (SQS) ───────────────────────────┴─► deploy-render ─► health check
+```
+
+| Etapa | Qué hace | Cuándo corre |
+|---|---|---|
+| `changes` | Detecta qué microservicios cambiaron en el commit, para procesar solo esos. Si cambia el pipeline se procesan todos. | Siempre |
+| `build-test` | `mvn verify` por microservicio, en paralelo (compila y ejecuta los tests JUnit con H2). Publica los reportes de surefire como artefactos. | Todo push y PR |
+| `docker` | Construye la imagen con su Dockerfile y la publica en GHCR como `ghcr.io/<owner>/medcore/<servicio>`, con el tag del **SHA del commit** y `latest`. La escanea con Trivy para buscar vulnerabilidades. | Solo `main` |
+| `provision-aws` | Ejecuta [`infra/aws/provision.sh`](infra/aws/provision.sh), que crea o actualiza de forma idempotente la cola SQS `medcore-alertas-stock` y su DLQ. | `main`, cuando cambia `infra/` o `serverless/`, o al lanzarlo a mano |
+| `deploy-render` | Pide a la API de Render que despliegue **el mismo commit**, espera a que quede `live` y verifica `/actuator/health`. Para el gateway, además comprueba que sin API key responde 401. | Solo `main`, después de `docker` |
+
+**Trazabilidad**: cada imagen y cada deploy quedan asociados al SHA del commit. Los deploys aparecen en el environment `produccion` de GitHub, y el resumen de cada ejecución lista los servicios y recursos creados.
+
+En `render.yaml` está `autoDeploy: false` en todos los servicios: Render solo despliega lo que el pipeline aprueba, es decir, código que pasó los tests. Después de cambiar `render.yaml`, hay que sincronizar el Blueprint en Render.
+
+### Secrets necesarios (Settings → Secrets and variables → Actions)
+
+| Secret | De dónde sale |
+|---|---|
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | AWS Academy → Learner Lab → *Start Lab* → *AWS Details* → *Show*. **Caducan cada ~4 horas**: hay que actualizarlos antes de cada ejecución que provisione AWS. |
+| `RENDER_API_KEY` | Render → Account Settings → API Keys |
+
+### Ejecutarlo
+
+- Automático: `git push` a `main`.
+- Manual: pestaña **Actions** → *CI-CD MedCore* → *Run workflow*, indicando `todos` o una lista de servicios, por ejemplo `ms-insumos,ms-gateway`.
