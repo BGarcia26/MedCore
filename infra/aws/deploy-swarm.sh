@@ -85,7 +85,7 @@ for i in $(seq 1 30); do
   [ "$codigo" = 200 ] && break
   sleep 10
 done
-sin_key=$(curl -s -o /dev/null -w '%{http_code}' "$GW/api/v1/insumos")
+sin_key=$(curl -s -o /dev/null -w '%{http_code}' "$GW/api/v1/insumos" || true)
 echo "   con API key -> $codigo   sin API key -> $sin_key"
 [ "$codigo" = 200 ] && [ "$sin_key" = 401 ]
 

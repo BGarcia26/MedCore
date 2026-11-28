@@ -109,6 +109,16 @@ jobs:
           cache: maven
           cache-dependency-path: ${{ matrix.servicio }}/pom.xml
 
+      # Fallas de red con Maven Central no deben botar el pipeline: se reintenta
+      # SOLO la descarga de dependencias (los tests no se reintentan).
+      - name: Descargar dependencias (con reintentos)
+        run: |
+          for i in 1 2 3; do
+            mvn -B -ntp -q dependency:go-offline && exit 0
+            echo "Intento $i falló; reintentando en 20 s..."; sleep 20
+          done
+          exit 1
+
       - name: Compilar y ejecutar tests
         run: mvn -B -ntp verify
 
@@ -164,7 +174,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.servicio }}
 
       - name: Escaneo de vulnerabilidades (Trivy)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.img.outputs.nombre }}:${{ github.sha }}
           severity: CRITICAL,HIGH
