@@ -5,7 +5,7 @@ import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
 import java.util.List;
 
-@FeignClient(name = "ms-insumos")
+@FeignClient(name = "msinsumos", path = "/api/v1/insumos") // nombre registrado en Eureka + ruta base del controller
 public interface InsumoClient {
     
     @GetMapping

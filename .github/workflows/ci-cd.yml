@@ -1,0 +1,284 @@
+# =====================================================================
+#  MedCore - Pipeline CI/CD
+#
+#  Etapas:
+#   1. changes        Detecta qué microservicios cambiaron en el commit.
+#   2. build-test     Compila y ejecuta los tests JUnit de cada servicio (matriz).
+#   3. docker         Construye la imagen, la escanea (Trivy) y la publica en GHCR.
+#   4. provision-aws  Provisiona en AWS el clúster EC2 (Swarm), SQS + DLQ, SNS y la Lambda.
+#   5. deploy-swarm   Despliega el stack en el clúster Swarm de EC2 y prueba el gateway.
+#
+#  CI (etapas 1-2) corre en todo push y pull request.
+#  CD (etapas 3-5) corre solo en la rama main o al lanzarlo a mano.
+#
+#  Secrets del repositorio (Settings > Secrets and variables > Actions):
+#   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN  (AWS Academy, duran ~4 h)
+#   EC2_SSH_KEY      contenido de labsuser.pem (AWS Details > Download PEM)
+#   DB_PASSWORD      contraseña de MySQL del clúster
+#   MEDCORE_API_KEY  clave X-API-KEY del gateway (la usa también la Lambda)
+#  Variables del repositorio (pestaña Variables):
+#   ALERT_EMAIL  correo que recibe las alertas vía SNS (opcional)
+# =====================================================================
+name: CI-CD MedCore
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "Puertos.txt"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      servicios:
+        description: "Servicios a procesar (separados por coma) o 'todos'"
+        default: "todos"
+        required: true
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TODOS: "eureka,ms-gateway,ms-insumos,ms-usuarios,ms-categorias,ms-lotes,ms-movimientos,ms-mermas,ms-episodios,ms-alertas,ms-reportes"
+
+jobs:
+  # ------------------------------------------------------------------
+  changes:
+    name: Detectar cambios
+    runs-on: ubuntu-latest
+    outputs:
+      servicios: ${{ steps.detectar.outputs.servicios }}
+      infra: ${{ steps.detectar.outputs.infra }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: detectar
+        name: Calcular servicios afectados
+        env:
+          INPUT: ${{ github.event.inputs.servicios }}
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            [ "$INPUT" = "todos" ] && lista="$TODOS" || lista="$INPUT"
+            infra=true
+          else
+            desde="${BASE:-$BEFORE}"
+            if [ -z "$desde" ] || ! git cat-file -e "$desde" 2>/dev/null; then
+              # Primer push de la rama: compara con main
+              desde=$(git merge-base origin/main HEAD 2>/dev/null || git rev-list --max-parents=0 HEAD)
+            fi
+            cambios=$(git diff --name-only "$desde" HEAD)
+            echo "Archivos modificados:"; echo "$cambios"
+            lista=""
+            for s in ${TODOS//,/ }; do
+              echo "$cambios" | grep -q "^$s/" && lista="$lista,$s"
+            done
+            # Si cambia el pipeline se valida todo
+            echo "$cambios" | grep -q '^.github/workflows/' && lista="$TODOS"
+            lista="${lista#,}"
+            echo "$cambios" | grep -qE '^(infra/|serverless/)' && infra=true || infra=false
+          fi
+          json=$(echo "$lista" | jq -R -c 'split(",") | map(select(length>0))')
+          echo "servicios=$json" >> "$GITHUB_OUTPUT"
+          echo "infra=$infra" >> "$GITHUB_OUTPUT"
+          echo "### Servicios a procesar: \`$json\` — infraestructura: $infra" >> "$GITHUB_STEP_SUMMARY"
+
+  # ------------------------------------------------------------------
+  build-test:
+    name: Build y test (${{ matrix.servicio }})
+    needs: changes
+    if: needs.changes.outputs.servicios != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: ${{ fromJson(needs.changes.outputs.servicios) }}
+    defaults:
+      run:
+        working-directory: ${{ matrix.servicio }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: ${{ matrix.servicio }}/pom.xml
+
+      - name: Compilar y ejecutar tests
+        run: mvn -B -ntp verify
+
+      - name: Publicar reportes de tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tests-${{ matrix.servicio }}
+          path: ${{ matrix.servicio }}/target/surefire-reports/
+          if-no-files-found: ignore
+
+  # ------------------------------------------------------------------
+  docker:
+    name: Imagen Docker (${{ matrix.servicio }})
+    needs: [changes, build-test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        servicio: ${{ fromJson(needs.changes.outputs.servicios) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nombre de la imagen
+        id: img
+        run: echo "nombre=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/medcore/${{ matrix.servicio }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Construir y publicar
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.servicio }}
+          push: true
+          # Trazabilidad: cada imagen queda etiquetada con el SHA del commit.
+          tags: |
+            ${{ steps.img.outputs.nombre }}:${{ github.sha }}
+            ${{ steps.img.outputs.nombre }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.servicio }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.servicio }}
+
+      - name: Escaneo de vulnerabilidades (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.img.outputs.nombre }}:${{ github.sha }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          format: table
+          exit-code: "0"   # informa sin bloquear el despliegue
+
+  # ------------------------------------------------------------------
+  lambda-test:
+    name: Build y test (Lambda procesar-alerta)
+    needs: changes
+    if: >-
+      needs.changes.outputs.infra == 'true' ||
+      (github.ref == 'refs/heads/main' && github.event_name != 'pull_request')
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: serverless/procesar-alerta
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: serverless/procesar-alerta/pom.xml
+      - name: Compilar, testear y empaquetar
+        run: mvn -B -ntp package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lambda-procesar-alerta
+          path: serverless/procesar-alerta/target/procesar-alerta.jar
+
+  # ------------------------------------------------------------------
+  # Provisión idempotente: si los recursos ya existen solo se actualizan.
+  # Corre en cada despliegue porque entrega las IPs del clúster y la URL de la cola.
+  provision-aws:
+    name: Provisionar servicios AWS (EC2, SQS, SNS, Lambda)
+    needs: [changes, lambda-test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      HAS_AWS: ${{ secrets.AWS_ACCESS_KEY_ID != '' }}
+    outputs:
+      queue_url: ${{ steps.provision.outputs.queue_url }}
+      manager_ip: ${{ steps.provision.outputs.manager_ip }}
+      manager_private_ip: ${{ steps.provision.outputs.manager_private_ip }}
+      worker_ip: ${{ steps.provision.outputs.worker_ip }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verificar credenciales
+        if: env.HAS_AWS != 'true'
+        run: |
+          echo "::error::Faltan los secrets AWS_* (copiarlos desde AWS Academy > AWS Details)."
+          exit 1
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      - name: Descargar jar de la Lambda
+        uses: actions/download-artifact@v4
+        with:
+          name: lambda-procesar-alerta
+          path: serverless/procesar-alerta/target
+
+      - name: Crear/actualizar recursos
+        id: provision
+        env:
+          ALERT_EMAIL: ${{ vars.ALERT_EMAIL }}          # variable del repositorio (opcional)
+          MEDCORE_API_KEY: ${{ secrets.MEDCORE_API_KEY }}
+        run: bash infra/aws/provision.sh
+
+  # ------------------------------------------------------------------
+  deploy-swarm:
+    name: Deploy Docker Swarm (EC2)
+    needs: [changes, docker, provision-aws]
+    if: >-
+      always() &&
+      needs.provision-aws.result == 'success' &&
+      (needs.docker.result == 'success' || needs.docker.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment:
+      name: produccion
+      url: http://${{ needs.provision-aws.outputs.manager_ip }}:8080
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Preparar llave SSH (labsuser.pem de AWS Academy)
+        env:
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          [ -n "$EC2_SSH_KEY" ] || { echo "::error::Falta el secret EC2_SSH_KEY"; exit 1; }
+          mkdir -p ~/.ssh && printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/medcore.pem && chmod 600 ~/.ssh/medcore.pem
+
+      - name: Desplegar stack y verificar
+        env:
+          MANAGER_IP: ${{ needs.provision-aws.outputs.manager_ip }}
+          MANAGER_PRIVATE_IP: ${{ needs.provision-aws.outputs.manager_private_ip }}
+          WORKER_IP: ${{ needs.provision-aws.outputs.worker_ip }}
+          SQS_QUEUE_URL: ${{ needs.provision-aws.outputs.queue_url }}
+          SSH_KEY: ~/.ssh/medcore.pem
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          MEDCORE_API_KEY: ${{ secrets.MEDCORE_API_KEY }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export SSH_KEY="$HOME/.ssh/medcore.pem"
+          export REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/medcore"
+          bash infra/aws/deploy-swarm.sh

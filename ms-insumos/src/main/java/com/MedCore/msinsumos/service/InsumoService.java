@@ -1,6 +1,8 @@
 package com.MedCore.msinsumos.service;
 
 import com.MedCore.msinsumos.dto.InsumoDTO;
+import com.MedCore.msinsumos.event.AlertaStockPublisher;
+import com.MedCore.msinsumos.event.EventoStockBajo;
 import com.MedCore.msinsumos.exception.ResourceNotFoundException;
 import com.MedCore.msinsumos.model.Insumo;
 import com.MedCore.msinsumos.repository.InsumoRepository;
@@ -15,6 +17,9 @@ public class InsumoService {
 
     @Autowired
     private InsumoRepository repository;
+
+    @Autowired
+    private AlertaStockPublisher alertaStockPublisher;
 
     public List<InsumoDTO> listarTodos() {
         return repository.findAll().stream()
@@ -75,5 +80,13 @@ public class InsumoService {
         
         insumo.setStockActual(stockFinal);
         repository.save(insumo);
+
+        // Productor de la cola: solo cuando el stock CRUZA el mínimo (no en cada salida
+        // posterior), para no generar alertas duplicadas.
+        Integer minimo = insumo.getStockMinimo();
+        if (minimo != null && stockActual > minimo && stockFinal <= minimo) {
+            alertaStockPublisher.publicar(
+                    EventoStockBajo.de(insumo.getIdInsumo(), insumo.getNombre(), stockFinal, minimo));
+        }
     }
 }

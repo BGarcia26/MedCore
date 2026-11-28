@@ -5,6 +5,7 @@ services:
     dockerfilePath: ./eureka/Dockerfile
     dockerContext: ./eureka
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: PORT
         value: 8761
@@ -15,6 +16,7 @@ services:
     dockerfilePath: ./ms-insumos/Dockerfile
     dockerContext: ./ms-insumos
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: PORT
         value: 8081
@@ -36,6 +38,7 @@ services:
     dockerfilePath: ./ms-usuarios/Dockerfile
     dockerContext: ./ms-usuarios
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -57,6 +60,7 @@ services:
     dockerfilePath: ./ms-categorias/Dockerfile
     dockerContext: ./ms-categorias
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -78,6 +82,7 @@ services:
     dockerfilePath: ./ms-lotes/Dockerfile
     dockerContext: ./ms-lotes
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -99,6 +104,7 @@ services:
     dockerfilePath: ./ms-movimientos/Dockerfile
     dockerContext: ./ms-movimientos
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -120,6 +126,7 @@ services:
     dockerfilePath: ./ms-mermas/Dockerfile
     dockerContext: ./ms-mermas
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -141,6 +148,7 @@ services:
     dockerfilePath: ./ms-episodios/Dockerfile
     dockerContext: ./ms-episodios
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -162,6 +170,7 @@ services:
     dockerfilePath: ./ms-alertas/Dockerfile
     dockerContext: ./ms-alertas
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -183,6 +192,7 @@ services:
     dockerfilePath: ./ms-reportes/Dockerfile
     dockerContext: ./ms-reportes
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: EUREKA_URL
         fromService:
@@ -204,6 +214,7 @@ services:
     dockerfilePath: ./ms-gateway/Dockerfile
     dockerContext: ./ms-gateway
     plan: free
+    autoDeploy: false   # lo despliega el pipeline CI/CD tras pasar los tests
     envVars:
       - key: PORT
         value: 8080
@@ -212,3 +223,5 @@ services:
           type: web
           name: eureka
           property: hostport
+      - key: MEDCORE_API_KEY
+        generateValue: true
