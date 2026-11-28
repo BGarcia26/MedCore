@@ -1,0 +1,15 @@
+{
+  "Records": [
+    {
+      "messageId": "demo-0001",
+      "receiptHandle": "demo",
+      "body": "{\"tipo\":\"STOCK_BAJO\",\"idInsumo\":1,\"nombre\":\"Guantes nitrilo\",\"stockActual\":5,\"stockMinimo\":10,\"nivelPrioridad\":\"ALTA\",\"fecha\":\"2026-11-27T10:00:00Z\",\"origen\":\"ms-insumos\"}",
+      "attributes": {},
+      "messageAttributes": {},
+      "md5OfBody": "",
+      "eventSource": "aws:sqs",
+      "eventSourceARN": "arn:aws:sqs:us-east-1:000000000000:medcore-alertas-stock",
+      "awsRegion": "us-east-1"
+    }
+  ]
+}

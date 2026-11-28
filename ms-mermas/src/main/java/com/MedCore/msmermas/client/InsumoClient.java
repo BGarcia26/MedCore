@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 
-@FeignClient(name = "ms-insumos")
+@FeignClient(name = "msinsumos", path = "/api/v1/insumos") // nombre registrado en Eureka + ruta base del controller
 public interface InsumoClient {
 
     @GetMapping("/{id}")

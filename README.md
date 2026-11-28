@@ -215,35 +215,110 @@ MEDCORE_API_KEY=<clave> ./scripts/swarm/load-test.sh 200 /api/v1/insumos
 
 ---
 
+## Arquitectura en AWS (AWS Academy Learner Lab)
+
+```
+                         Internet
+                            │  :8080 (X-API-KEY)
+               ┌────────────▼─────────────── VPC por defecto ─────────────────────┐
+               │  EC2 medcore-swarm-manager (t3.large, Elastic IP)                 │
+               │    ms-gateway ×2 · eureka · MySQL · servicios …                   │
+               │           ▲ overlay medcore-net (2377/7946/4789 solo entre nodos)  │
+               │  EC2 medcore-swarm-worker (t3.medium)                             │
+               │    réplicas de ms-insumos, ms-usuarios, …                         │
+               └───────────────┬──────────────────────────────▲────────────────────┘
+                 ms-insumos    │ SendMessage (rol LabRole)     │ POST /api/v1/alertas
+                               ▼                               │
+                  SQS medcore-alertas-stock ──► Lambda medcore-procesar-alerta ──► SNS ──► correo
+                               └─(3 fallos)─► DLQ
+```
+
+- **Imágenes**: GHCR (`ghcr.io/<owner>/medcore/<servicio>`), publicadas por el pipeline.
+- **Credenciales AWS en los contenedores**: las instancias usan `LabInstanceProfile`, así que `ms-insumos` publica en SQS con el rol de la máquina, sin claves en archivos ni en variables. Para que los contenedores puedan leer ese rol, IMDSv2 está configurado con *hop limit* 2.
+- **Puertos públicos**: 8080 (gateway), 8761 (panel de Eureka), 8090 (visualizer) y 22 (SSH con llave, para el pipeline). Los puertos de Swarm solo se abren entre nodos del mismo security group.
+- **Por qué no Render**: en el plan gratuito de Render los servicios no pueden comunicarse por la red privada, así que el gateway no llega a los microservicios registrados en Eureka. `render.yaml` se conserva como referencia de la EP2, con `autoDeploy: false`.
+
+Scripts (idempotentes):
+
+| Script | Qué hace |
+|---|---|
+| [`infra/aws/ec2-swarm.sh`](infra/aws/ec2-swarm.sh) | Crea o arranca el security group, las 2 instancias EC2 (Amazon Linux 2023 con Docker) y la Elastic IP del manager. |
+| [`infra/aws/provision.sh`](infra/aws/provision.sh) | Llama a `ec2-swarm.sh` y crea la cola SQS y su DLQ, el tópico SNS y la Lambda con su disparador. Configura la Lambda con `GATEWAY_URL=http://<elastic-ip>:8080`. |
+| [`infra/aws/deploy-swarm.sh`](infra/aws/deploy-swarm.sh) | Por SSH: `swarm init`, une el worker, crea los secrets, ejecuta `docker stack deploy` y prueba el gateway (200 con clave, 401 sin clave). |
+
+Despliegue manual desde tu PC, en Git Bash, con AWS CLI y las credenciales del lab:
+
+```bash
+cd serverless/procesar-alerta && ./mvnw package && cd ../..
+export MEDCORE_API_KEY=<clave> DB_PASSWORD=<clave>
+bash infra/aws/provision.sh
+source infra/aws/.outputs.env          # MANAGER_IP, WORKER_IP, SQS_QUEUE_URL
+SSH_KEY=~/Downloads/labsuser.pem REGISTRY=ghcr.io/bgarcia26/medcore bash infra/aws/deploy-swarm.sh
+```
+
+> Cuando se cierra la sesión del Learner Lab, las instancias se detienen. Al volver a ejecutar el pipeline (o `ec2-swarm.sh`), se inician de nuevo. La Elastic IP no cambia, y Swarm recupera el stack desde el disco.
+
+---
+
 ## Pipeline CI/CD (GitHub Actions)
 
 Archivo: [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml)
 
 ```
-push / PR ─► changes ─► build-test (matriz) ─► docker (GHCR + Trivy) ─┐
-                    └─► provision-aws (SQS) ───────────────────────────┴─► deploy-render ─► health check
+push / PR ─► changes ─┬─► build-test (matriz) ─► docker (GHCR + Trivy) ─────────────┐
+                      └─► lambda-test ─► provision-aws (EC2, SQS, SNS, Lambda) ──────┴─► deploy-swarm ─► prueba del gateway
 ```
 
 | Etapa | Qué hace | Cuándo corre |
 |---|---|---|
 | `changes` | Detecta qué microservicios cambiaron en el commit, para procesar solo esos. Si cambia el pipeline se procesan todos. | Siempre |
 | `build-test` | `mvn verify` por microservicio, en paralelo (compila y ejecuta los tests JUnit con H2). Publica los reportes de surefire como artefactos. | Todo push y PR |
-| `docker` | Construye la imagen con su Dockerfile y la publica en GHCR como `ghcr.io/<owner>/medcore/<servicio>`, con el tag del **SHA del commit** y `latest`. La escanea con Trivy para buscar vulnerabilidades. | Solo `main` |
-| `provision-aws` | Ejecuta [`infra/aws/provision.sh`](infra/aws/provision.sh), que crea o actualiza de forma idempotente la cola SQS `medcore-alertas-stock` y su DLQ. | `main`, cuando cambia `infra/` o `serverless/`, o al lanzarlo a mano |
-| `deploy-render` | Pide a la API de Render que despliegue **el mismo commit**, espera a que quede `live` y verifica `/actuator/health`. Para el gateway, además comprueba que sin API key responde 401. | Solo `main`, después de `docker` |
+| `lambda-test` | Compila y testea la Lambda, y genera el jar que se despliega. | Si cambia `serverless/` o `infra/`, y siempre en `main` |
+| `docker` | Construye la imagen y la publica en GHCR como `ghcr.io/<owner>/medcore/<servicio>`, con el tag del **SHA del commit** y `latest`. La escanea con Trivy para buscar vulnerabilidades. | Solo `main` |
+| `provision-aws` | Ejecuta [`infra/aws/provision.sh`](infra/aws/provision.sh): clúster EC2, cola SQS y DLQ, SNS, y Lambda con su disparador. Es idempotente: lo que ya existe solo se actualiza. | Solo `main` |
+| `deploy-swarm` | Ejecuta [`infra/aws/deploy-swarm.sh`](infra/aws/deploy-swarm.sh): despliega el stack en Swarm con `--resolve-image always`, así que solo se actualizan los servicios cuya imagen cambió (rolling update `start-first`). Después verifica el gateway: 200 con API key y 401 sin ella. | Solo `main` |
 
-**Trazabilidad**: cada imagen y cada deploy quedan asociados al SHA del commit. Los deploys aparecen en el environment `produccion` de GitHub, y el resumen de cada ejecución lista los servicios y recursos creados.
+**Trazabilidad**: cada imagen queda etiquetada con el SHA del commit y con la etiqueta OCI `revision`. Cada deploy aparece en el environment `produccion` de GitHub, con la URL del gateway. El resumen de cada ejecución lista los recursos AWS y el estado de los servicios.
 
-En `render.yaml` está `autoDeploy: false` en todos los servicios: Render solo despliega lo que el pipeline aprueba, es decir, código que pasó los tests. Después de cambiar `render.yaml`, hay que sincronizar el Blueprint en Render.
+### Secrets y variables (Settings → Secrets and variables → Actions)
 
-### Secrets necesarios (Settings → Secrets and variables → Actions)
-
-| Secret | De dónde sale |
-|---|---|
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | AWS Academy → Learner Lab → *Start Lab* → *AWS Details* → *Show*. **Caducan cada ~4 horas**: hay que actualizarlos antes de cada ejecución que provisione AWS. |
-| `RENDER_API_KEY` | Render → Account Settings → API Keys |
+| Nombre | Tipo | De dónde sale |
+|---|---|---|
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Secret | AWS Academy → Learner Lab → *Start Lab* → *AWS Details* → *AWS CLI: Show*. **Caducan cada ~4 horas**: hay que actualizarlos antes de cada ejecución. |
+| `EC2_SSH_KEY` | Secret | AWS Details → *SSH key: Download PEM*. Se pega el contenido completo de `labsuser.pem`. |
+| `DB_PASSWORD` | Secret | Contraseña de MySQL del clúster, la que tú elijas. |
+| `MEDCORE_API_KEY` | Secret | Clave `X-API-KEY` del gateway, la que tú elijas. También la usa la Lambda. |
+| `ALERT_EMAIL` | Variable (opcional) | Correo que recibe las alertas por SNS. Hay que confirmar la suscripción desde el correo. |
 
 ### Ejecutarlo
 
 - Automático: `git push` a `main`.
 - Manual: pestaña **Actions** → *CI-CD MedCore* → *Run workflow*, indicando `todos` o una lista de servicios, por ejemplo `ms-insumos,ms-gateway`.
+
+---
+
+## Cola SQS y función serverless (alertas de stock bajo)
+
+**Requerimiento:** cuando una salida de stock deja un insumo en su mínimo o por debajo, se debe generar una alerta y avisar a bodega **de forma asíncrona**, sin retrasar ni hacer fallar el registro del movimiento.
+
+```
+Cliente ─► ms-gateway ─► ms-movimientos ─(Feign)─► ms-insumos ──(productor)──► AWS SQS medcore-alertas-stock
+                                                                                    │ disparador          └─► DLQ (3 fallos)
+                                                                                    ▼
+                                                              AWS Lambda medcore-procesar-alerta (consumidor)
+                                                                 ├─► ms-gateway ─► ms-alertas  (registra la alerta)
+                                                                 └─► SNS medcore-alertas ─► correo
+```
+
+| Pieza | Dónde |
+|---|---|
+| Productor | `ms-insumos`: `InsumoService.actualizarStock` publica un evento `STOCK_BAJO` cuando el stock **cruza** el mínimo, para no repetir la alerta en cada salida posterior. Si no se define `SQS_QUEUE_URL`, el evento solo queda en el log. |
+| Cola | SQS `medcore-alertas-stock`: long polling de 20 s, visibility timeout de 60 s y DLQ después de 3 intentos. |
+| Consumidor (FaaS) | [`serverless/procesar-alerta`](serverless/procesar-alerta/README.md): Lambda en Java 21 con *partial batch response*. |
+| Provisión | [`infra/aws/provision.sh`](infra/aws/provision.sh): idempotente, lo ejecuta el pipeline. |
+
+Prioridad de la alerta: **CRITICA** si el stock queda en 0, **ALTA** si queda bajo la mitad del mínimo y **MEDIA** en el resto de los casos.
+
+Para activar el productor en `docker compose` o en Swarm, define en `.env` (o en el entorno de quien ejecuta `03-deploy-stack.sh`) las variables `SQS_QUEUE_URL` y `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` y `AWS_SESSION_TOKEN` del Learner Lab.
+
+**Corrección de la EP2:** los clientes Feign usaban `name = "ms-insumos"`, pero en Eureka el servicio se registra como `msinsumos`, y además les faltaba la ruta base `/api/v1/insumos`. Por eso ninguna llamada entre microservicios funcionaba. Ahora usan `@FeignClient(name = "msinsumos", path = "/api/v1/insumos")`, y lo mismo para `msusuarios`.

@@ -42,3 +42,5 @@ target/
 
 ### Secretos locales (usar .env.example como plantilla) ###
 .env
+infra/aws/.outputs.env
+*.pem

@@ -74,7 +74,14 @@ services:
     image: medcore/ms-insumos:latest
     container_name: ms-insumos
     ports: ["8081:8081"]
-    environment: *ms-env
+    environment:
+      <<: *ms-env
+      # Productor de la cola SQS (vacío = solo log). Valores en .env
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     depends_on: *ms-depends
     networks: [medcore-network]
 

@@ -156,6 +156,13 @@ services:
     environment:
       <<: *ms-env
       EUREKA_INSTANCE_HOSTNAME: ms-insumos
+      # Productor de la cola SQS (vacío = solo log). Credenciales de AWS Academy:
+      # se toman del entorno del manager al ejecutar 03-deploy-stack.sh.
+      SQS_QUEUE_URL: ${SQS_QUEUE_URL:-}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
     secrets: *db-secret
     networks: [medcore-net]
     deploy:
