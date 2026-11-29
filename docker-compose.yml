@@ -27,19 +27,19 @@ networks:
     driver: bridge
 
 volumes:
-  db-data:
+  db-data-local:   # volumen propio del entorno local (no se mezcla con el de Swarm)
 
 services:
   db-mysql:
     image: mysql:8.0
     container_name: db-mysql
-    ports:
-      - "3306:3306"
+    # Sin "ports": los microservicios llegan a MySQL por la red interna de Docker,
+    # y no choca con un MySQL local (Laragon/XAMPP) que use el 3306.
     environment:
       MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD en el archivo .env}
       MYSQL_DATABASE: db_medcore
     volumes:
-      - db-data:/var/lib/mysql
+      - db-data-local:/var/lib/mysql
     networks: [medcore-network]
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
