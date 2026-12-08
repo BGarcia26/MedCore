@@ -1,6 +1,7 @@
 package com.MedCore.mscategorias.service;
 
 import com.MedCore.mscategorias.dto.CategoriaDTO;
+import com.MedCore.mscategorias.exception.RecursoNoEncontradoException;
 import com.MedCore.mscategorias.model.Categoria;
 import com.MedCore.mscategorias.repository.CategoriaRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,9 +23,7 @@ public class CategoriaService {
     }
 
     public CategoriaDTO buscarPorId(Long id) {
-        Categoria cat = repository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Categoría no encontrada con id: " + id));
-        return convertirADTO(cat);
+        return convertirADTO(obtener(id));
     }
 
     public CategoriaDTO guardar(Categoria categoria) {
@@ -32,15 +31,22 @@ public class CategoriaService {
     }
 
     public CategoriaDTO actualizar(Long id, Categoria detalles) {
-        Categoria cat = repository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Categoría no encontrada"));
+        Categoria cat = obtener(id);
         cat.setNombre(detalles.getNombre());
         cat.setDescripcion(detalles.getDescripcion());
         return convertirADTO(repository.save(cat));
     }
 
     public void eliminar(Long id) {
+        if (!repository.existsById(id)) {
+            throw new RecursoNoEncontradoException("No se puede eliminar: la categoría " + id + " no existe");
+        }
         repository.deleteById(id);
+    }
+
+    private Categoria obtener(Long id) {
+        return repository.findById(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Categoría no encontrada con id: " + id));
     }
 
     private CategoriaDTO convertirADTO(Categoria cat) {

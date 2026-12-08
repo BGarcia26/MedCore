@@ -1,6 +1,8 @@
 package com.MedCore.msusuarios.service;
 
 import com.MedCore.msusuarios.dto.UsuarioDTO;
+import com.MedCore.msusuarios.exception.RecursoNoEncontradoException;
+import com.MedCore.msusuarios.exception.ReglaNegocioException;
 import com.MedCore.msusuarios.model.Usuario;
 import com.MedCore.msusuarios.repository.UsuarioRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,39 +24,44 @@ public class UsuarioService {
     }
 
     public UsuarioDTO guardar(Usuario usuario) {
-        Usuario guardado = repository.save(usuario);
-        return convertirADTO(guardado);
+        return convertirADTO(repository.save(usuario));
     }
 
     public UsuarioDTO buscarPorId(Long id) {
-        Usuario usuario = repository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Usuario no encontrado"));
-        return convertirADTO(usuario);
+        return convertirADTO(obtener(id));
     }
 
+    /** Actualización: la contraseña es opcional (solo se cambia si viene en el cuerpo). */
     public UsuarioDTO actualizar(Long id, Usuario detalles) {
-        Usuario usuario = repository.findById(id)
-                .orElseThrow(() -> new RuntimeException("No se puede actualizar, usuario no encontrado"));
-        
+        Usuario usuario = obtener(id);
+        if (detalles.getUsername() == null || detalles.getUsername().isBlank()) {
+            throw new ReglaNegocioException("El username es obligatorio");
+        }
         usuario.setUsername(detalles.getUsername());
         usuario.setEmail(detalles.getEmail());
         usuario.setRol(detalles.getRol());
-        // Solo actualizamos la password si viene en el cuerpo
-        if(detalles.getPassword() != null) {
+        if (detalles.getPassword() != null) {
+            if (detalles.getPassword().length() < 6) {
+                throw new ReglaNegocioException("La contraseña debe tener al menos 6 caracteres");
+            }
             usuario.setPassword(detalles.getPassword());
         }
-
-        Usuario actualizado = repository.save(usuario);
-        return convertirADTO(actualizado);
+        return convertirADTO(repository.save(usuario));
     }
 
     public void eliminar(Long id) {
         if (!repository.existsById(id)) {
-            throw new RuntimeException("No se puede eliminar, usuario no existe");
+            throw new RecursoNoEncontradoException("No se puede eliminar: el usuario " + id + " no existe");
         }
         repository.deleteById(id);
     }
 
+    private Usuario obtener(Long id) {
+        return repository.findById(id)
+                .orElseThrow(() -> new RecursoNoEncontradoException("Usuario no encontrado con id: " + id));
+    }
+
+    /** El DTO nunca expone la contraseña. */
     private UsuarioDTO convertirADTO(Usuario usuario) {
         UsuarioDTO dto = new UsuarioDTO();
         dto.setIdUsuario(usuario.getIdUsuario());

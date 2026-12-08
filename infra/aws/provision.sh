@@ -135,6 +135,39 @@ if [ -f "$LAMBDA_JAR" ]; then
       --query 'UUID' --output text
   else
     echo ">> Disparador SQS -> Lambda ya existe ($MAPPING)"
+    # Al cerrar y reabrir la sesión del Learner Lab el disparador puede quedar deshabilitado
+    # (los mensajes se acumulan en la cola y nadie los consume): se reactiva en cada despliegue.
+    ESTADO=$(aws lambda get-event-source-mapping --uuid "$MAPPING" --query 'State' --output text)
+    if [ "$ESTADO" = "Disabled" ] || [ "$ESTADO" = "Disabling" ]; then
+      echo ">> El disparador estaba $ESTADO: reactivándolo"
+      [ "$ESTADO" = "Disabling" ] && sleep 20
+      aws lambda update-event-source-mapping --uuid "$MAPPING" --enabled --query 'State' --output text
+    fi
+  fi
+
+  # Si la función quedó con concurrencia reservada 0 queda "apagada": se quita ese límite.
+  RESERVADA=$(aws lambda get-function-concurrency --function-name "$FUNCTION_NAME" \
+    --query 'ReservedConcurrentExecutions' --output text 2>/dev/null || echo None)
+  if [ "$RESERVADA" = "0" ]; then
+    echo ">> La Lambda tenía concurrencia reservada 0: se elimina el límite"
+    aws lambda delete-function-concurrency --function-name "$FUNCTION_NAME"
+  fi
+
+  # Estado final del disparador (queda en el resumen del pipeline como evidencia).
+  MAPPING=$(aws lambda list-event-source-mappings --function-name "$FUNCTION_NAME" \
+    --event-source-arn "$QUEUE_ARN" --query 'EventSourceMappings[0].UUID' --output text)
+  for i in $(seq 1 12); do
+    ESTADO=$(aws lambda get-event-source-mapping --uuid "$MAPPING" --query 'State' --output text)
+    [ "$ESTADO" = "Enabled" ] && break
+    sleep 5
+  done
+  ULTIMO=$(aws lambda get-event-source-mapping --uuid "$MAPPING" --query 'LastProcessingResult' --output text)
+  PENDIENTES=$(aws sqs get-queue-attributes --queue-url "$QUEUE_URL" \
+    --attribute-names ApproximateNumberOfMessages --query 'Attributes.ApproximateNumberOfMessages' --output text)
+  echo ">> Disparador SQS -> Lambda: $ESTADO (último resultado: $ULTIMO). Mensajes en cola: $PENDIENTES"
+  if [ "$ESTADO" != "Enabled" ]; then
+    echo "::error::El disparador SQS -> Lambda quedó en estado $ESTADO"
+    exit 1
   fi
   FUNCTION_ARN=$(aws lambda get-function --function-name "$FUNCTION_NAME" --query 'Configuration.FunctionArn' --output text)
 else
@@ -148,6 +181,7 @@ resumen "| Cola SQS | \`$QUEUE_URL\` |"
 resumen "| DLQ | \`$DLQ_URL\` |"
 resumen "| Tópico SNS | \`$TOPIC_ARN\` |"
 resumen "| Lambda | \`$FUNCTION_ARN\` |"
+resumen "| Disparador SQS → Lambda | ${ESTADO:-?} (último resultado: ${ULTIMO:-?}) |"
 resumen "| Swarm manager (gateway) | \`http://${MANAGER_IP:-?}:8080\` |"
 resumen "| Swarm worker | \`${WORKER_IP:-?}\` |"
 

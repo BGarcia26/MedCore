@@ -3,7 +3,8 @@ package com.MedCore.msinsumos.service;
 import com.MedCore.msinsumos.dto.InsumoDTO;
 import com.MedCore.msinsumos.event.AlertaStockPublisher;
 import com.MedCore.msinsumos.event.EventoStockBajo;
-import com.MedCore.msinsumos.exception.ResourceNotFoundException;
+import com.MedCore.msinsumos.exception.RecursoNoEncontradoException;
+import com.MedCore.msinsumos.exception.ReglaNegocioException;
 import com.MedCore.msinsumos.model.Insumo;
 import com.MedCore.msinsumos.repository.InsumoRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -29,7 +30,7 @@ public class InsumoService {
 
     public InsumoDTO buscarPorId(Long id) {
         Insumo insumo = repository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Insumo no encontrado con id: " + id));
+                .orElseThrow(() -> new RecursoNoEncontradoException("Insumo no encontrado con id: " + id));
         return convertirADTO(insumo);
     }
 
@@ -39,14 +40,14 @@ public class InsumoService {
 
     public void eliminar(Long id) {
         if (!repository.existsById(id)) {
-            throw new ResourceNotFoundException("No se puede eliminar, id no encontrado: " + id);
+            throw new RecursoNoEncontradoException("No se puede eliminar, id no encontrado: " + id);
         }
         repository.deleteById(id);
     }
 
     public InsumoDTO actualizar(Long id, Insumo detallesInsumo) {
     Insumo insumo = repository.findById(id)
-            .orElseThrow(() -> new ResourceNotFoundException("No se puede actualizar, id no encontrado: " + id));
+            .orElseThrow(() -> new RecursoNoEncontradoException("No se puede actualizar, id no encontrado: " + id));
         insumo.setNombre(detallesInsumo.getNombre());
         insumo.setDescripcion(detallesInsumo.getDescripcion());
         insumo.setStockActual(detallesInsumo.getStockActual());
@@ -69,13 +70,13 @@ public class InsumoService {
 
     public void actualizarStock(Long id, Integer cantidad) {
         Insumo insumo = repository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Insumo no encontrado con id: " + id));
+                .orElseThrow(() -> new RecursoNoEncontradoException("Insumo no encontrado con id: " + id));
         
         Integer stockActual = insumo.getStockActual() != null ? insumo.getStockActual() : 0;
         int stockFinal = stockActual + cantidad;
         
         if (stockFinal < 0) {
-            throw new RuntimeException("Operación inválida: Stock insuficiente. Disponible: " + insumo.getStockActual());
+            throw new ReglaNegocioException("Operación inválida: stock insuficiente. Disponible: " + insumo.getStockActual());
         }
         
         insumo.setStockActual(stockFinal);

@@ -3,10 +3,13 @@ package com.MedCore.msinsumos.controller;
 import com.MedCore.msinsumos.dto.InsumoDTO;
 import com.MedCore.msinsumos.model.Insumo;
 import com.MedCore.msinsumos.service.InsumoService;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -26,23 +29,23 @@ public class InsumoController {
         return ResponseEntity.ok(insumoService.buscarPorId(id));
     }
 
+    /** Crea un insumo: 201 Created con la URL del recurso en el header Location. */
     @PostMapping
-    public ResponseEntity<InsumoDTO> crearInsumo(@RequestBody Insumo insumo) {
+    public ResponseEntity<InsumoDTO> crearInsumo(@Valid @RequestBody Insumo insumo) {
         Insumo guardado = insumoService.guardar(insumo);
-        return ResponseEntity.ok(insumoService.buscarPorId(guardado.getIdInsumo()));
+        return ResponseEntity.created(URI.create("/api/v1/insumos/" + guardado.getIdInsumo()))
+                .body(insumoService.buscarPorId(guardado.getIdInsumo()));
     }
 
+    /** Uso interno (Feign): suma o resta stock. Positivo = entrada, negativo = salida. */
     @PostMapping("/{id}/actualizar-stock")
-    public ResponseEntity<Void> actualizarStock(
-        @PathVariable("id") Long id,             
-        @RequestBody Integer cantidad 
-    ) {
+    public ResponseEntity<Void> actualizarStock(@PathVariable("id") Long id, @RequestBody @NotNull Integer cantidad) {
         insumoService.actualizarStock(id, cantidad);
         return ResponseEntity.ok().build();
     }
-    
+
     @PutMapping("/{id}")
-    public ResponseEntity<InsumoDTO> actualizarInsumo(@PathVariable Long id, @RequestBody Insumo detallesInsumo) {
+    public ResponseEntity<InsumoDTO> actualizarInsumo(@PathVariable Long id, @Valid @RequestBody Insumo detallesInsumo) {
         return ResponseEntity.ok(insumoService.actualizar(id, detallesInsumo));
     }
 
