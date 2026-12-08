@@ -5,6 +5,35 @@ Estudiantes:
 -Benjamín García
 -Nicolas Lara
 
+## Diagrama general de arquitectura
+
+![Arquitectura MedCore](docs/arquitectura/MedCore_arquitectura.png)
+
+Fuente editable en draw.io: [`docs/arquitectura/MedCore_arquitectura.drawio`](docs/arquitectura/MedCore_arquitectura.drawio). Se abre en https://app.diagrams.net o en draw.io Desktop.
+
+## Organización del código y buenas prácticas
+
+- **Capas por microservicio:** `controller` (REST) → `service` (reglas de negocio) → `repository` (Spring Data JPA) → `model` (entidades), más `dto`, `client` (Feign) y `exception`.
+- **Manejo de errores uniforme:** cada servicio tiene un `@RestControllerAdvice` (`ManejadorGlobalErrores`). Todas las respuestas de error usan el mismo JSON:
+
+  ```json
+  { "timestamp": "...", "status": 400, "error": "Bad Request",
+    "mensaje": "Los datos enviados no son válidos", "path": "/api/v1/insumos",
+    "campos": { "nombre": "El nombre es obligatorio" } }
+  ```
+
+  | Situación | Código |
+  |---|---|
+  | Recurso creado | 201 Created + header `Location` |
+  | Datos inválidos (`@Valid`), JSON mal formado o id con tipo incorrecto | 400 |
+  | Regla de negocio (stock insuficiente, insumo o médico inexistente) | 400 |
+  | Sin `X-API-KEY` en el gateway | 401 |
+  | Id o ruta inexistente | 404 |
+  | Valor duplicado (por ejemplo, el nombre de una categoría) | 409 |
+  | Microservicio dependiente caído | 503 |
+- **Relaciones JPA:** en `ms-episodios`, una atención (`Episodio`) usa varios insumos (`DetalleEpisodio`). Es una relación `@OneToMany(mappedBy = "episodio", cascade = ALL, orphanRemoval = true)` ↔ `@ManyToOne` con la FK `id_episodio`. Entre microservicios no hay relaciones JPA: cada uno es dueño de sus tablas y se referencian por id, validando con Feign.
+- **Git:** `main` (lo desplegado) ← `develop` (integración) ← `feature/*` (una rama por cambio), con Pull Requests y commits descriptivos.
+
 Listado de Microservicios:
 Servicio    ,   Puerto  ,    Descripción
 ms-gateway  ,   8080    ,   Punto único de entrada (API Gateway).
