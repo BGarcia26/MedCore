@@ -1,6 +1,10 @@
 package com.MedCore.msinsumos.model;
 
 import jakarta.persistence.*;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -18,18 +22,25 @@ public class Insumo {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long idInsumo;
 
+    @NotBlank(message = "El nombre es obligatorio")
+    @Size(max = 100, message = "El nombre no puede superar 100 caracteres")
     @Column(nullable = false, length = 100)
     private String nombre;
 
     @Column(columnDefinition = "TEXT")
     private String descripcion;
 
+    @NotNull(message = "El stock actual es obligatorio")
+    @PositiveOrZero(message = "El stock actual no puede ser negativo")
     @Column(nullable = false)
     private Integer stockActual;
 
+    @NotNull(message = "El stock mínimo es obligatorio")
+    @PositiveOrZero(message = "El stock mínimo no puede ser negativo")
     @Column(nullable = false)
     private Integer stockMinimo;
 
+    @Size(max = 30, message = "La unidad de medida no puede superar 30 caracteres")
     private String unidadMedida; // Ej: Unidades, Litros, Cajas
 
     @Column(name = "fecha_creacion")

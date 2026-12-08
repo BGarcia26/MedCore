@@ -2,8 +2,11 @@ package com.MedCore.msmermas.service;
 
 import com.MedCore.msmermas.client.InsumoClient;
 import com.MedCore.msmermas.dto.MermaDTO;
+import com.MedCore.msmermas.exception.RecursoNoEncontradoException;
+import com.MedCore.msmermas.exception.ReglaNegocioException;
 import com.MedCore.msmermas.model.Merma;
 import com.MedCore.msmermas.repository.MermaRepository;
+import feign.FeignException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -24,48 +27,43 @@ public class MermaService {
 
     public Merma buscarPorId(Long id) {
         return repository.findById(id)
-                .orElseThrow(() -> new RuntimeException("Merma no encontrada con ID: " + id));
+                .orElseThrow(() -> new RecursoNoEncontradoException("Merma no encontrada con ID: " + id));
     }
 
+    /**
+     * Registra una merma y descuenta el stock en ms-insumos (Feign).
+     * Si no hay stock suficiente, ms-insumos responde 400 y ese error se reenvía al cliente.
+     */
     public Merma registrar(MermaDTO dto) {
-        if (dto.getIdInsumo() == null) throw new RuntimeException("El ID del insumo es obligatorio");
-        if (dto.getCantidad() == null || dto.getCantidad() <= 0) {
-            throw new RuntimeException("La cantidad de merma debe ser un número positivo");
-        }
-        if (dto.getMotivo() == null || dto.getMotivo().trim().isEmpty()) {
-            throw new RuntimeException("El motivo de la merma no puede estar vacío");
-        }
+        validarInsumo(dto.getIdInsumo());
+        insumoClient.actualizarStock(dto.getIdInsumo(), -Math.abs(dto.getCantidad()));
 
-        try {
-            // 1. Verificamos que el insumo exista
-            insumoClient.buscarInsumoPorId(dto.getIdInsumo());
-
-            // 2. Descontamos el stock (Merma siempre es RESTA, por eso el negativo)
-            int cantidadADescontar = -Math.abs(dto.getCantidad());
-            insumoClient.actualizarStock(dto.getIdInsumo(), cantidadADescontar);
-
-            Merma merma = new Merma();
-            merma.setIdInsumo(dto.getIdInsumo());
-            merma.setCantidad(dto.getCantidad());
-            merma.setMotivo(dto.getMotivo());
-
-            return repository.save(merma);
-
-        } catch (Exception e) {
-            // Esto captura si el microservicio de insumos devuelve error (ej: no hay stock)
-            throw new RuntimeException("Error en la operación de merma: " + e.getMessage());
-        }
+        Merma merma = new Merma();
+        merma.setIdInsumo(dto.getIdInsumo());
+        merma.setCantidad(dto.getCantidad());
+        merma.setMotivo(dto.getMotivo());
+        return repository.save(merma);
     }
 
     public Merma actualizar(Long id, Merma detalles) {
         Merma merma = buscarPorId(id);
-        
         merma.setCantidad(detalles.getCantidad());
         merma.setMotivo(detalles.getMotivo());
         return repository.save(merma);
     }
 
     public void eliminar(Long id) {
+        if (!repository.existsById(id)) {
+            throw new RecursoNoEncontradoException("No se puede eliminar: la merma " + id + " no existe");
+        }
         repository.deleteById(id);
+    }
+
+    private void validarInsumo(Long idInsumo) {
+        try {
+            insumoClient.buscarInsumoPorId(idInsumo);
+        } catch (FeignException.NotFound e) {
+            throw new ReglaNegocioException("No se puede registrar la merma: el insumo " + idInsumo + " no existe");
+        }
     }
 }

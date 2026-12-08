@@ -2,9 +2,12 @@ package com.MedCore.msalertas.controller;
 
 import com.MedCore.msalertas.model.Alerta;
 import com.MedCore.msalertas.service.AlertaService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -21,24 +24,18 @@ public class AlertaController {
 
     @GetMapping("/{id}")
     public ResponseEntity<Alerta> obtenerPorId(@PathVariable Long id) {
-        try {
-            return ResponseEntity.ok(service.buscarPorId(id));
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+        return ResponseEntity.ok(service.buscarPorId(id));
     }
 
+    /** La usa la Lambda medcore-procesar-alerta (vía API Gateway) y también clientes directos. */
     @PostMapping
-    public ResponseEntity<?> crear(@RequestBody Alerta alerta) {
-        try {
-            return ResponseEntity.ok(service.registrar(alerta));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    public ResponseEntity<Alerta> crear(@Valid @RequestBody Alerta alerta) {
+        Alerta creada = service.registrar(alerta);
+        return ResponseEntity.created(URI.create("/api/v1/alertas/" + creada.getIdAlerta())).body(creada);
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Alerta> editar(@PathVariable Long id, @RequestBody Alerta alerta) {
+    public ResponseEntity<Alerta> editar(@PathVariable Long id, @Valid @RequestBody Alerta alerta) {
         return ResponseEntity.ok(service.actualizar(id, alerta));
     }
 

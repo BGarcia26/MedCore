@@ -3,10 +3,12 @@ package com.MedCore.msusuarios.controller;
 import com.MedCore.msusuarios.dto.UsuarioDTO;
 import com.MedCore.msusuarios.model.Usuario;
 import com.MedCore.msusuarios.service.UsuarioService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -27,10 +29,12 @@ public class UsuarioController {
     }
 
     @PostMapping
-    public ResponseEntity<UsuarioDTO> crear(@RequestBody Usuario usuario) {
-        return ResponseEntity.ok(service.guardar(usuario));
+    public ResponseEntity<UsuarioDTO> crear(@Valid @RequestBody Usuario usuario) {
+        UsuarioDTO creado = service.guardar(usuario);
+        return ResponseEntity.created(URI.create("/api/v1/usuarios/" + creado.getIdUsuario())).body(creado);
     }
 
+    /** La contraseña es opcional al actualizar; el servicio valida el resto. */
     @PutMapping("/{id}")
     public ResponseEntity<UsuarioDTO> actualizar(@PathVariable Long id, @RequestBody Usuario usuario) {
         return ResponseEntity.ok(service.actualizar(id, usuario));
