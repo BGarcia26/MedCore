@@ -3,10 +3,12 @@ package com.MedCore.msmovimientos.controller;
 import com.MedCore.msmovimientos.dto.MovimientoDTO;
 import com.MedCore.msmovimientos.model.Movimiento;
 import com.MedCore.msmovimientos.service.MovimientoService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -23,22 +25,16 @@ public class MovimientoController {
 
     @GetMapping("/{id}")
     public ResponseEntity<Movimiento> obtenerUno(@PathVariable Long id) {
-        try {
-            return ResponseEntity.ok(service.buscarPorId(id));
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+        return ResponseEntity.ok(service.buscarPorId(id));
     }
 
-   @PostMapping
-    public ResponseEntity<?> crear(@RequestBody MovimientoDTO movimientoDTO) {
-        try {
-            return ResponseEntity.ok(service.registrar(movimientoDTO));
-        } catch (RuntimeException e) {
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    @PostMapping
+    public ResponseEntity<Movimiento> crear(@Valid @RequestBody MovimientoDTO movimientoDTO) {
+        Movimiento creado = service.registrar(movimientoDTO);
+        return ResponseEntity.created(URI.create("/api/v1/movimientos/" + creado.getIdMovimiento())).body(creado);
     }
 
+    /** Actualización parcial: solo cantidad y/o motivo. */
     @PutMapping("/{id}")
     public ResponseEntity<Movimiento> editar(@PathVariable Long id, @RequestBody MovimientoDTO movimientoDTO) {
         return ResponseEntity.ok(service.actualizar(id, movimientoDTO));

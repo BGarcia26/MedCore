@@ -3,10 +3,12 @@ package com.MedCore.msmermas.controller;
 import com.MedCore.msmermas.dto.MermaDTO;
 import com.MedCore.msmermas.model.Merma;
 import com.MedCore.msmermas.service.MermaService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -23,25 +25,18 @@ public class MermaController {
 
     @GetMapping("/{id}")
     public ResponseEntity<Merma> obtenerPorId(@PathVariable Long id) {
-        try {
-            return ResponseEntity.ok(service.buscarPorId(id));
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+        return ResponseEntity.ok(service.buscarPorId(id));
     }
 
     @PostMapping
-    public ResponseEntity<Merma> registrar(@RequestBody MermaDTO dto) {
-        return ResponseEntity.ok(service.registrar(dto));
+    public ResponseEntity<Merma> registrar(@Valid @RequestBody MermaDTO dto) {
+        Merma creada = service.registrar(dto);
+        return ResponseEntity.created(URI.create("/api/v1/mermas/" + creada.getIdMerma())).body(creada);
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Merma> editar(@PathVariable Long id, @RequestBody Merma merma) {
-        try {
-            return ResponseEntity.ok(service.actualizar(id, merma));
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+    public ResponseEntity<Merma> editar(@PathVariable Long id, @Valid @RequestBody Merma merma) {
+        return ResponseEntity.ok(service.actualizar(id, merma));
     }
 
     @DeleteMapping("/{id}")
