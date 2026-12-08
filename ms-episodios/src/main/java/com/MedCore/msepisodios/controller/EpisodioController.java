@@ -1,11 +1,14 @@
 package com.MedCore.msepisodios.controller;
 
+import com.MedCore.msepisodios.model.DetalleEpisodio;
 import com.MedCore.msepisodios.model.Episodio;
 import com.MedCore.msepisodios.service.EpisodioService;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.net.URI;
 import java.util.List;
 
 @RestController
@@ -22,40 +25,30 @@ public class EpisodioController {
 
     @GetMapping("/{id}")
     public ResponseEntity<Episodio> obtenerPorId(@PathVariable Long id) {
-        try {
-            return ResponseEntity.ok(service.buscarPorId(id));
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+        return ResponseEntity.ok(service.buscarPorId(id));
+    }
+
+    /** Insumos utilizados en un episodio (lado N de la relación). */
+    @GetMapping("/{id}/detalles")
+    public List<DetalleEpisodio> detalles(@PathVariable Long id) {
+        return service.detallesDe(id);
     }
 
     @PostMapping
-    public ResponseEntity<?> crear(@RequestBody Episodio episodio) {
-        try {
-            Episodio nuevoEpisodio = service.registrar(episodio);
-            return ResponseEntity.ok(nuevoEpisodio);
-        } catch (RuntimeException e) {
-            // Devuelve el error 400 si el médico o insumo no existen
-            return ResponseEntity.badRequest().body(e.getMessage());
-        }
+    public ResponseEntity<Episodio> crear(@Valid @RequestBody Episodio episodio) {
+        Episodio creado = service.registrar(episodio);
+        return ResponseEntity.created(URI.create("/api/v1/episodios/" + creado.getIdEpisodio())).body(creado);
     }
 
+    /** Actualiza datos del paciente y descripción. */
     @PutMapping("/{id}")
-    public ResponseEntity<?> actualizar(@PathVariable Long id, @RequestBody Episodio detalles) {
-        try {
-            return ResponseEntity.ok(service.actualizar(id, detalles));
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+    public ResponseEntity<Episodio> actualizar(@PathVariable Long id, @RequestBody Episodio datos) {
+        return ResponseEntity.ok(service.actualizar(id, datos));
     }
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> eliminar(@PathVariable Long id) {
-        try {
-            service.eliminar(id);
-            return ResponseEntity.noContent().build();
-        } catch (RuntimeException e) {
-            return ResponseEntity.notFound().build();
-        }
+        service.eliminar(id);
+        return ResponseEntity.noContent().build();
     }
 }
